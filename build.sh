@@ -8,7 +8,7 @@ J=$M/java/com/cielsfrown/reader
 R=$M/res
 
 rm -rf "$P" out
-mkdir -p "$M/assets" "$J" "$R/values" "$R/drawable" "$R/mipmap-anydpi-v26" "$R/mipmap-xxxhdpi" out
+mkdir -p "$M/assets" "$J" "$R/values" "$R/drawable" "$R/mipmap-anydpi-v26" "$R/mipmap-xxxhdpi" "$R/drawable-nodpi" "$R/values-v31" out
 
 # 1. pdf.js disimpan di dalam aplikasi (jadi jalan tanpa internet)
 CDN=https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174
@@ -18,7 +18,7 @@ sed "s#$CDN/##g" index.html > "$M/assets/index.html"
 
 # 2. Ikon: gambar penuh tanpa gap, termasuk ikon adaptive Android
 python3 - << 'EOF'
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFilter, ImageDraw
 M = 'android/app/src/main/'
 src = Image.open('icon.png').convert('RGB')
 s = min(src.size)
@@ -29,6 +29,11 @@ src.resize((432, 432), Image.LANCZOS).filter(ImageFilter.GaussianBlur(24)).save(
 fg = Image.new('RGBA', (432, 432), (0, 0, 0, 0))
 fg.paste(src.resize((340, 340), Image.LANCZOS), (46, 46))
 fg.save(M + 'res/drawable/ic_fg.png')
+si = src.resize((192, 192), Image.LANCZOS).convert('RGBA')
+mask = Image.new('L', (192, 192), 0)
+ImageDraw.Draw(mask).rounded_rectangle([0, 0, 191, 191], radius=44, fill=255)
+si.putalpha(mask)
+si.save(M + 'res/drawable-nodpi/splash_icon.png')
 EOF
 
 cat > "$R/mipmap-anydpi-v26/ic_launcher.xml" << 'EOF'
@@ -43,6 +48,43 @@ cat > "$R/values/strings.xml" << 'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ciel\'s Frown</string>
+</resources>
+EOF
+
+cat > "$R/drawable/splash_bg.xml" << 'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#000000"/>
+        </shape>
+    </item>
+    <item android:gravity="center" android:width="96dp" android:height="96dp">
+        <bitmap android:src="@drawable/splash_icon" android:gravity="fill"/>
+    </item>
+</layer-list>
+EOF
+
+cat > "$R/values/styles.xml" << 'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_bg</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+</resources>
+EOF
+
+cat > "$R/values-v31/styles.xml" << 'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_bg</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowSplashScreenBackground">#000000</item>
+    </style>
 </resources>
 EOF
 
@@ -106,7 +148,7 @@ cat > "$M/AndroidManifest.xml" << 'EOF'
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/AppTheme">
 
         <activity
             android:name=".MainActivity"
@@ -185,6 +227,7 @@ public class MainActivity extends Activity {
 
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
+        web.setAlpha(0f);
         setContentView(web);
 
         WebSettings s = web.getSettings();
@@ -195,6 +238,11 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 return serve(req.getUrl());
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                reveal();
             }
         });
 
@@ -218,6 +266,12 @@ public class MainActivity extends Activity {
 
         boolean has = handleIntent(getIntent());
         web.loadUrl("https://" + HOST + "/assets/index.html" + (has ? "?open=1" : ""));
+        web.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                web.setAlpha(1f);
+            }
+        }, 3000);
     }
 
     @Override
@@ -242,17 +296,19 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Tombol Back: aplikasi disembunyikan (bukan ditutup), jadi dibuka lagi langsung cepat
     @Override
     public void onBackPressed() {
-        web.evaluateJavascript(
-            "(function(){var s=document.getElementById('stage');"
-          + "if(s&&s.style.display==='block'){document.getElementById('home2').click();return 1}return 0})()",
-            new ValueCallback<String>() {
-                @Override
-                public void onReceiveValue(String v) {
-                    if (!"1".equals(v)) finish();
-                }
-            });
+        moveTaskToBack(true);
+    }
+
+    private void reveal() {
+        web.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                web.setAlpha(1f);
+            }
+        }, 80);
     }
 
     @Override
