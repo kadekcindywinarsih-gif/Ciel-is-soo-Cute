@@ -12,6 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
+<script>if(/[?&]open=1/.test(location.search))document.documentElement.className='boot'</script>
 <style>
 :root{--bg:#000;--fg:#e8e8e8;--mut:#888;--card:#1a1a1a;--acc:#e8b84a}
 html{color-scheme:dark}
@@ -22,6 +23,7 @@ html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:
 .pg canvas{position:absolute;display:block}
 #home{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
 #home p{color:var(--mut);margin:0;max-width:300px;line-height:1.5}
+.boot #home>:not(#logo){display:none}
 button{font:inherit;color:var(--fg);background:var(--card);border:1px solid #333;border-radius:12px;padding:10px 16px}
 button.main{background:var(--acc);color:#111;border:0;font-weight:600;font-size:17px;padding:12px 22px}
 #bar button{padding:8px 11px}
@@ -66,7 +68,7 @@ button.on{border-color:var(--acc);color:var(--acc)}
 
 <script>
 const $=id=>document.getElementById(id);
-let pdf=null,cur=1,key='',io=null,ratio=1.4,rafP=false;
+let pdf=null,cur=1,key='',io=null,ratio=1.4,rafP=false,lastW=0,firstResolve=null,firstN=0,openSeq=0;
 let eyeLv=0,cropOn=true;
 try{eyeLv=+localStorage.getItem('cr:eye')||0;const c=localStorage.getItem('cr:crop');if(c!==null)cropOn=c==='1'}catch(_){}
 const state=new Map(); // div -> {task,done}
@@ -75,15 +77,25 @@ const LIB='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 function loadScript(src){return new Promise((ok,no)=>{const e=document.createElement('script');e.src=src;e.onload=ok;e.onerror=()=>no(new Error('Gagal memuat mesin PDF'));document.head.appendChild(e)})}
 let libP=null;
 function loadLib(){
-  if(!libP)libP=loadScript(LIB+'pdf.min.js').then(()=>loadScript(LIB+'pdf.worker.min.js')).then(()=>{pdfjsLib.GlobalWorkerOptions.workerSrc=LIB+'pdf.worker.min.js'}).catch(e=>{libP=null;throw e});
+  if(!libP)libP=(async()=>{
+    await loadScript(LIB+'pdf.min.js');
+    let src=LIB+'pdf.worker.min.js';
+    try{
+      const r=await fetch(src);
+      if(r.ok)src=URL.createObjectURL(new Blob([await r.text()],{type:'text/javascript'}));
+    }catch(_){}
+    pdfjsLib.GlobalWorkerOptions.workerSrc=src;
+  })().catch(e=>{libP=null;throw e});
   return libP;
 }
-requestAnimationFrame(()=>setTimeout(()=>loadLib().catch(()=>{}),30));
+if(/[?&]open=1/.test(location.search))loadLib().catch(()=>{});
+else requestAnimationFrame(()=>setTimeout(()=>loadLib().catch(()=>{}),30));
 const st=$('stage');
 
 $('open').onclick=()=>$('file').click();
 $('home2').onclick=()=>{
   leaveFs();st.style.display='none';$('bar').style.display='none';
+  document.documentElement.className='';
   $('home').style.display='flex';$('file').value='';pdf=null;st.innerHTML='';
 };
 $('fs').onclick=()=>{document.fullscreenElement?leaveFs():enterFs()};
@@ -95,6 +107,7 @@ $('file').onchange=e=>{const f=e.target.files[0];if(f)openFile(f,f.name)};
 async function openFile(f,name){
   key='cr:'+name+':'+f.size;
   $('spin').style.display='block';
+  enterFs();
   try{
     await loadLib();
     const data=new Uint8Array(await f.arrayBuffer());
@@ -111,11 +124,18 @@ async function openFile(f,name){
     let start=1;
     try{start=Math.min(pdf.numPages,Math.max(1,+localStorage.getItem(key)||1))}catch(_){}
     $('rng').max=pdf.numPages;
-    $('home').style.display='none';st.style.display='block';
-    enterFs();
     z=1;st.style.setProperty('--z',1);
+    // halaman disiapkan tersembunyi; layar awal + "Memuat…" tetap tampil sampai halaman pertama siap
+    $('bar').style.display='none';$('home').style.display='flex';
+    st.style.opacity='0';st.style.display='block';
+    const myId=++openSeq;
+    const shown=new Promise(res=>{firstResolve=res;firstN=start;setTimeout(()=>{if(openSeq===myId&&firstResolve){const f=firstResolve;firstResolve=null;f()}res()},10000)});
     build(start);
+    await shown;firstResolve=null;
+    st.style.opacity='';$('home').style.display='none';
   }catch(err){
+    document.documentElement.className='';
+    st.style.opacity='';if($('home').style.display!=='none')st.style.display='none';
     $('pw').style.display='none';
     alert('Gagal membuka PDF: '+(err&&err.message||err));
   }
@@ -127,15 +147,18 @@ function build(start){
   if(io)io.disconnect();
   state.clear();st.innerHTML='';
   const w=st.clientWidth,frag=document.createDocumentFragment();
-  io=new IntersectionObserver(onIntersect,{root:st,rootMargin:'150% 0px'});
+  lastW=w;
+  io=new IntersectionObserver(onIntersect,{root:st,rootMargin:'100% 0px'});
   for(let i=1;i<=pdf.numPages;i++){
     const d=document.createElement('div');
     d.className='pg';d.dataset.n=i;d.style.setProperty('--ar',1/ratio);
     frag.appendChild(d);
   }
   st.appendChild(frag);
-  for(const d of st.children)io.observe(d);
   goTo(start);
+  renderPage(st.children[start-1]); // halaman yang dibaca didahulukan
+  const go=()=>{for(const d of st.children)io.observe(d)};
+  if(firstResolve){const f0=firstResolve;firstResolve=()=>{f0();go()}}else go();
 }
 
 function onIntersect(entries){
@@ -153,7 +176,8 @@ async function renderPage(d){
     const w=st.clientWidth*z,base=page.getViewport({scale:1});
     const cr=cropOn?d._crop:null;
     const k=cr?1/(1-cr.l-cr.r):1;
-    const dpr=Math.min(window.devicePixelRatio||1,2);
+    const quick=!!(firstResolve&&+d.dataset.n===firstN);
+    const dpr=quick?1:Math.min(window.devicePixelRatio||1,2);
     const vp=page.getViewport({scale:Math.min((w/base.width)*dpr*k,2400/base.width)});
     const c=document.createElement('canvas');
     c.width=vp.width;c.height=vp.height;
@@ -164,8 +188,9 @@ async function renderPage(d){
     const first=d._crop===undefined;
     if(first)d._crop=detectCrop(c);
     d.innerHTML='';d.appendChild(c);layoutPage(d);
-    // sudah ketahuan ada margin: gambar ulang lebih tajam untuk area yang tersisa
-    if(first&&cropOn&&d._crop&&1/(1-d._crop.l-d._crop.r)>1.03)rerender(d);
+    if(firstResolve&&+d.dataset.n===firstN){const f=firstResolve;firstResolve=null;f()}
+    // gambar ulang lebih tajam (halaman pertama / area setelah margin dipotong)
+    if(quick||(first&&cropOn&&d._crop&&1/(1-d._crop.l-d._crop.r)>1.03))setTimeout(()=>rerender(d),0);
   }catch(_){}
 }
 // Cari tepi isi halaman (abaikan margin kosong)
@@ -174,6 +199,7 @@ function detectCrop(c){
     const W=320,H=Math.max(40,Math.round(W*c.height/c.width));
     const t=document.createElement('canvas');t.width=W;t.height=H;
     const x=t.getContext('2d',{willReadFrequently:true});
+    x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';
     x.drawImage(c,0,0,W,H);
     const a=x.getImageData(0,0,W,H).data;
     const lum=i=>0.299*a[i]+0.587*a[i+1]+0.114*a[i+2];
@@ -182,6 +208,8 @@ function detectCrop(c){
     for(let j=0;j<H;j++){edge.push(lum(j*W*4));edge.push(lum((j*W+W-1)*4))}
     edge.sort((p,q)=>p-q);
     const bg=edge[edge.length>>1],TH=28;
+    let same=0;for(const v of edge){if(Math.abs(v-bg)<=TH)same++}
+    if(same/edge.length<0.9)return null; // tepi bukan latar polos: jangan dipotong
     const rows=new Array(H).fill(0),cols=new Array(W).fill(0);
     for(let j=0;j<H;j++)for(let i=0;i<W;i++){if(Math.abs(lum((j*W+i)*4)-bg)>TH){rows[j]++;cols[i]++}}
     const minR=Math.max(2,W*0.01),minC=Math.max(2,H*0.01);
@@ -257,7 +285,7 @@ function commitZoom(){
 }
 const dist=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
 st.addEventListener('touchstart',e=>{
-  if(e.touches.length===2){cancelAnimationFrame(anim);pin={d:dist(e.touches),z:z}}
+  if(e.touches.length===2){cancelAnimationFrame(anim);pin={d:dist(e.touches),z:z};st.style.overflow='hidden'}
 },{passive:true});
 st.addEventListener('touchmove',e=>{
   if(e.touches.length===2&&pin){
@@ -267,7 +295,7 @@ st.addEventListener('touchmove',e=>{
   }
 },{passive:false});
 function endPinch(e){
-  if(pin&&e.touches.length<2){pin=null;lastPinch=Date.now();commitZoom()}
+  if(pin&&e.touches.length<2){pin=null;st.style.overflow='';lastPinch=Date.now();commitZoom()}
 }
 st.addEventListener('touchend',endPinch,{passive:true});
 st.addEventListener('touchcancel',endPinch,{passive:true});
@@ -320,17 +348,17 @@ $('crop').onclick=()=>{
 
 let rt;
 window.addEventListener('resize',()=>{
-  if(!pdf)return;clearTimeout(rt);
-  rt=setTimeout(()=>{const n=cur;build(n)},250);
+  if(!pdf||st.clientWidth===lastW)return;clearTimeout(rt);
+  rt=setTimeout(()=>{if(st.clientWidth===lastW)return;const n=cur;build(n)},250);
 });
 // Dibuka dari "Buka dengan" Android (versi APK)
 window.openIntentPdf=async()=>{
   try{
     const r=await fetch('/pdf/current?'+Date.now());
-    if(!r.ok)return;
+    if(!r.ok){document.documentElement.className='';return}
     const b=await r.blob();
     await openFile(b,decodeURIComponent(r.headers.get('x-name')||'komik.pdf'));
-  }catch(_){}
+  }catch(_){document.documentElement.className=''}
 };
 if(/[?&]open=1/.test(location.search))window.openIntentPdf();
 if(/; wv\)/.test(navigator.userAgent))$('fs').style.display='none';
